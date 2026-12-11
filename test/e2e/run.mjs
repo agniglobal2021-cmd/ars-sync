@@ -343,6 +343,48 @@ async function scenario(theme) {
 	const settings = await phone.evaluate(() => h.settings());
 	check(settings.includes("Имя этого устройства") && settings.includes("Настройки Obsidian") && settings.includes("Забыть пару"), "настройки: имя, .obsidian, забыть пару");
 
+	// 9. «Забыть пару» на iPhone и снова в пару: iPad не считает его пакеты старыми
+	await phone.evaluate(() => {
+		const b = [...document.querySelectorAll(".vertical-tab-content button")].find((x) => x.textContent === "Забыть пару");
+		b.click();
+	});
+	await phone.waitForFunction(() => [...document.querySelectorAll(".vertical-tab-content button")].some((x) => x.textContent.startsWith("Точно забыть")));
+	await phone.evaluate(() => [...document.querySelectorAll(".vertical-tab-content button")].find((x) => x.textContent.startsWith("Точно забыть")).click());
+	await phone.waitForFunction(() => window.notices.some((n) => n.includes("пара забыта")));
+	await phone.evaluate(() => document.querySelector(".vertical-tab-content").remove());
+	await openAS(pad);
+	await box(pad).locator("summary").click();
+	await tap(pad, "Отправить опись (сверка заново)");
+	await see(pad, "Опись готова");
+	const inv2 = await shareBytes(pad);
+	await tap(pad, "Готово");
+	await openAS(phone);
+	await see(phone, "Это устройство ещё не в паре");
+	await tap(phone, "Присоединиться к паре");
+	await phone.locator(".ars-sync input.ars-sync-input").nth(1).fill(PHRASE);
+	await pick(phone, "Выбрать пакет в «Файлах»", inv2);
+	await see(phone, "Первая сверка с iPad");
+	await tap(phone, "Ответить");
+	await see(phone, "Пакет готов");
+	const back = await shareBytes(phone);
+	await tap(phone, "Готово");
+	await openAS(pad);
+	await pick(pad, "Принять пакет", back);
+	await see(pad, "Приехало с iPhone");
+	check(!(await box(pad).innerText()).includes("старее"), "после «Забыть пару» и снова в пару пакеты iPhone не старые");
+	await tap(pad, "Готово");
+	await pad.evaluate(() => h.seed("Заметки/Путь.md", "# Путь\n- после новой пары\n"));
+	await openAS(pad);
+	await tap(pad, "Отправить правки");
+	await see(pad, "Пакет готов");
+	const p7 = await shareBytes(pad);
+	await tap(pad, "Готово");
+	await openAS(phone);
+	await pick(phone, "Принять пакет", p7);
+	await see(phone, "Приехало с iPad");
+	check((await text(phone, "Заметки/Путь.md")) === "# Путь\n- после новой пары\n", "после новой пары правки ездят");
+	await closeAS(phone);
+
 	for (const p of [pad, phone]) check(!p.errors.length, `${theme}/${p.kind}: без ошибок в консоли (${p.errors.slice(0, 2).join(" | ")})`);
 	await pad.context().close();
 	await phone.context().close();

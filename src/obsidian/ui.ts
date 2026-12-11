@@ -48,8 +48,6 @@ function errorText(e: unknown): string {
 }
 
 export class ArsSyncModal extends Modal {
-	/** поле выбора файла — живёт, пока открыто окно */
-	private picker: HTMLInputElement | null = null;
 
 	constructor(
 		app: App,
@@ -73,8 +71,7 @@ export class ArsSyncModal extends Modal {
 	}
 
 	onClose() {
-		this.picker?.remove();
-		this.picker = null;
+		this.engine.onProgress = null;
 		this.contentEl.empty();
 	}
 
@@ -93,7 +90,12 @@ export class ArsSyncModal extends Modal {
 
 	private busy(text: string): HTMLElement {
 		const c = this.screen();
-		return c.createDiv({ cls: "ars-sync-busy", text });
+		const el = c.createDiv({ cls: "ars-sync-busy", text });
+		// первая сверка большого хранилища долгая: видно, сколько файлов проверено
+		this.engine.onProgress = (done, total) => {
+			if (el.isConnected) el.setText(`${text} Проверено файлов: ${done} из ${total}.`);
+		};
+		return el;
 	}
 
 	private error(parent: HTMLElement, text: string) {
@@ -254,7 +256,7 @@ export class ArsSyncModal extends Modal {
 	async send(kind?: "changes" | "inventory") {
 		this.busy(kind === "inventory" || !this.engine.st.peer?.synced ? "Собираю опись…" : "Собираю пакет…");
 		await pause();
-		let sink: OutboxSink;
+		let sink: OutboxSink | null = null;
 		let res;
 		const name = packageName();
 		try {
@@ -262,6 +264,8 @@ export class ArsSyncModal extends Modal {
 			res = await this.engine.build(sink, kind ?? this.engine.nextKind);
 			await sink.close();
 		} catch (e) {
+			// недособранный пакет не оставлять в «Исходящих»: его бы отправили по ошибке
+			if (sink) await this.plugin.removeFile(sink.path).catch(() => undefined);
 			const c = this.screen();
 			this.error(c, errorText(e));
 			this.button(c.createDiv("ars-sync-actions"), "Назад", false, () => void this.main());
@@ -277,7 +281,7 @@ export class ArsSyncModal extends Modal {
 						? `${res.files} ${plural(res.files, "запись", "записи", "записей")}, с содержимым — ${files(res.withContent)}, ${formatSize(res.bytes)}.`
 						: `Новых правок нет — в пакете только квитанция, ${formatSize(res.bytes)}.`,
 		});
-		const file = sink.file(name);
+		const file = sink!.file(name);
 		const actions = c.createDiv("ars-sync-actions");
 		const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
 		const canShare = !!file && typeof nav.share === "function" && (!nav.canShare || nav.canShare({ files: [file] }));
@@ -300,17 +304,27 @@ export class ArsSyncModal extends Modal {
 
 	/** выбор пакета в «Файлах» — в том же касании, иначе iOS не откроет */
 	pick(join?: { name: string; phrase: string }) {
-		this.picker?.remove();
+		// окно выбора закрыли без файла, а «cancel» старый WebView не прислал — убрать прежнее поле
+		document.querySelectorAll("input.ars-sync-picker").forEach((x) => x.remove());
+		const input = document.createElement("input");
+		input.type = "file";
+		input.className = "ars-sync-picker";
 		// без фильтра по типу: iOS не знает .arspack и сделал бы файл серым
-		const input = document.body.createEl("input", { type: "file", cls: "ars-sync-picker" }) as HTMLInputElement;
-		input.style.display = "none";
-		this.picker = input;
-		input.addEventListener("change", () => {
-			const f = input.files?.[0];
-			input.remove();
-			this.picker = null;
-			if (f) void this.receive(blobSource(f), null, join);
-		});
+		input.setAttribute("aria-hidden", "true");
+		// не display:none — так же, как выбор файла в Mappa, который работает на iPad
+		input.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;";
+		document.body.appendChild(input);
+		const done = () => window.setTimeout(() => input.remove(), 0);
+		input.addEventListener(
+			"change",
+			() => {
+				const f = input.files?.[0];
+				done();
+				if (f) void this.receive(blobSource(f), null, join);
+			},
+			{ once: true },
+		);
+		input.addEventListener("cancel", done, { once: true });
 		input.click();
 	}
 
@@ -330,7 +344,7 @@ export class ArsSyncModal extends Modal {
 		}
 		if (opened.repeat || opened.old) {
 			await this.engine.apply(opened);
-			if (inboxPath) await this.plugin.removeInbox(inboxPath);
+			if (inboxPath) await this.plugin.removeFile(inboxPath);
 			const c = this.screen("Ничего нового");
 			c.createDiv({ cls: "ars-sync-p", text: opened.repeat ? "Этот пакет уже принят — повтор ничего не меняет." : "Этот пакет старее уже принятого — всё из него уже здесь." });
 			this.button(c.createDiv("ars-sync-actions"), "Готово", false, () => this.close());
@@ -380,7 +394,7 @@ export class ArsSyncModal extends Modal {
 			this.button(c.createDiv("ars-sync-actions"), "Назад", false, () => void this.main());
 			return;
 		}
-		if (inboxPath) await this.plugin.removeInbox(inboxPath);
+		if (inboxPath) await this.plugin.removeFile(inboxPath);
 		this.report(report);
 	}
 

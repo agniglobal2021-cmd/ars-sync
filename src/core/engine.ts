@@ -43,8 +43,10 @@ export interface Rec {
 export interface State {
 	v: 1;
 	device: { id: string; name: string };
+	/** поколение описи: новая пара или «Забыть пару» — новое. По нему другое устройство видит, что здесь начали заново */
+	epoch: string;
 	pair?: { id: string; salt: string; created: number };
-	peer?: { id: string; name: string; synced: boolean };
+	peer?: { id: string; name: string; synced: boolean; epoch?: string };
 	clock: number;
 	/** номер моего последнего пакета */
 	seq: number;
@@ -98,6 +100,8 @@ export interface Opened {
 	repeat: boolean;
 	/** этот пакет старее уже принятого — нового в нём нет */
 	old: boolean;
+	/** другое устройство начало заново («Забыть пару» и снова в пару): знание о нём — сначала */
+	peerReset: boolean;
 	staged: Map<number, string>;
 }
 
@@ -140,14 +144,24 @@ export class SyncError extends Error {
 const MAX_APPLIED = 100;
 
 export function freshState(deviceId: string, name = ""): State {
-	return { v: 1, device: { id: deviceId, name }, clock: 0, seq: 0, lastIn: 0, sent: [], need: [], applied: [], index: {}, hints: {} };
+	return { v: 1, device: { id: deviceId, name }, epoch: hex(random(8)), clock: 0, seq: 0, lastIn: 0, sent: [], need: [], applied: [], index: {}, hints: {} };
 }
 
 export class Engine {
 	st: State;
 	/** опись была от другого устройства (копия хранилища) — начата заново */
 	wasReset = false;
+	/** сколько файлов проверено при сверке — для окна (первая сверка большого хранилища — долгая) */
+	onProgress: ((done: number, total: number) => void) | null = null;
 	private now: () => number;
+	private queue: Promise<unknown> = Promise.resolve();
+
+	/** одно действие за раз: две сверки или отправка во время приёма испортили бы опись */
+	private locked<T>(fn: () => Promise<T>): Promise<T> {
+		const run = this.queue.then(fn, fn);
+		this.queue = run.catch(() => undefined);
+		return run;
+	}
 
 	constructor(private o: EngineOptions) {
 		this.now = o.now ?? (() => Date.now());
@@ -167,11 +181,21 @@ export class Engine {
 	// ── состояние ──
 
 	async load() {
+		const hints = this.st.hints;
+		await this.loadState();
+		// подсказки о переименованиях, пришедшие до чтения описи, не теряются
+		this.st.hints = { ...this.st.hints, ...hints };
+		// временные файлы от пакета, который открыли, но не приняли
+		await this.fs.removeDir(`${this.o.dir}/tmp`).catch(() => undefined);
+	}
+
+	private async loadState() {
 		if (await this.fs.exists(this.stateFile)) {
 			try {
 				const st = JSON.parse(await this.fs.readText(this.stateFile)) as State;
 				if (st.v === 1 && st.device?.id === this.o.deviceId) {
 					this.st = { ...freshState(this.o.deviceId), ...st };
+					if (!st.epoch) await this.save();
 					return;
 				}
 				// опись другого устройства (хранилище скопировано или восстановлено из бэкапа): начать заново
@@ -203,7 +227,10 @@ export class Engine {
 	}
 
 	/** «Создать пару»: соль, ключ из фразы — в хранилище секретов */
-	async createPair(name: string, phrase: string) {
+	createPair(name: string, phrase: string) {
+		return this.locked(() => this.createPair_(name, phrase));
+	}
+	private async createPair_(name: string, phrase: string) {
 		const salt = random(16);
 		const id = hex(random(8));
 		const key = deriveMaster(phrase, salt);
@@ -215,7 +242,10 @@ export class Engine {
 	}
 
 	/** «Забыть пару»: ключ, опись и знание о другом устройстве — стираются; файлы хранилища не трогаются */
-	async forget() {
+	forget() {
+		return this.locked(() => this.forget_());
+	}
+	private async forget_() {
 		if (this.st.pair) await this.o.keys.remove(this.st.pair.id);
 		this.st = freshState(this.o.deviceId, this.st.device.name);
 		await this.fs.removeDir(`${this.o.dir}/snap`);
@@ -243,17 +273,34 @@ export class Engine {
 	}
 
 	/** сверить опись с файлами: правки, новые, удалённые, переименованные. Возвращает число изменений */
-	async scan(): Promise<number> {
+	scan(): Promise<number> {
+		return this.locked(() => this.scan_());
+	}
+	private async scan_(): Promise<number> {
 		const rules = this.o.rules();
 		const files = (await this.fs.listFiles()).filter((f) => included(f.path, rules));
 		const idx = this.st.index;
 		const onDisk = new Set(files.map((f) => f.path));
 		let changes = 0;
 		const fresh: { path: string; h: string; s: number; m: number }[] = [];
-		for (const f of files) {
+		const todo = files.filter((f) => {
 			const r = idx[f.path];
-			if (r && r.k === "f" && r.s === f.size && r.m === f.mtime) continue;
-			const h = await this.hashFile(f.path);
+			return !(r && r.k === "f" && r.s === f.size && r.m === f.mtime);
+		});
+		let done = 0;
+		const unread = new Set<string>();
+		for (const f of todo) {
+			const r = idx[f.path];
+			if (todo.length > 20 && done++ % 10 === 0) this.onProgress?.(done, todo.length);
+			let h: string;
+			try {
+				h = await this.hashFile(f.path);
+			} catch (err) {
+				// не прочитался (занят, нет доступа) — в этот раз пропустить, не считать удалённым
+				console.error("Ars Sync: не прочитался", f.path, err);
+				unread.add(f.path);
+				continue;
+			}
 			if (r && r.k === "f") {
 				if (r.h !== h) {
 					r.h = h;
@@ -362,12 +409,15 @@ export class Engine {
 
 	// ── пакет ──
 
-	async build(sink: Sink, kind: Manifest["kind"] = this.nextKind): Promise<BuildResult> {
+	build(sink: Sink, kind: Manifest["kind"] = this.nextKind): Promise<BuildResult> {
+		return this.locked(() => this.build_(sink, kind));
+	}
+	private async build_(sink: Sink, kind: Manifest["kind"]): Promise<BuildResult> {
 		const pair = this.st.pair;
 		if (!pair) throw new SyncError("nopair", "Сначала создай пару или присоединись к ней.");
 		const key = await this.o.keys.get(pair.id);
 		if (!key) throw new SyncError("nokey", "Ключа пары на этом устройстве нет. Забудь пару и присоединись заново той же фразой.");
-		await this.scan();
+		await this.scan_();
 		if (kind === "changes" && !this.st.peer?.synced) kind = "inventory";
 		const entries: Entry[] = [];
 		if (kind === "inventory") {
@@ -393,6 +443,7 @@ export class Engine {
 			kind,
 			pair: pair.id,
 			from: { id: this.o.deviceId, name: this.st.device.name },
+			epoch: this.st.epoch,
 			to: this.st.peer?.id ?? null,
 			seq,
 			ack: this.st.lastIn,
@@ -430,7 +481,7 @@ export class Engine {
 		// после записи пакета — состояние
 		this.st.seq = seq;
 		if (kind === "changes") this.st.sent.push({ seq, items: entries.map((e) => ({ p: e.p, vv: e.vv, h: e.h })) });
-		this.st.need = [];
+		// «пришли недостающее» повторяется в каждом пакете, пока недостающее не приедет: пакет мог не дойти
 		this.st.lastSent = this.now();
 		for (const [h, text] of snaps) await this.saveSnap(h, text);
 		await this.gcSnaps();
@@ -439,7 +490,10 @@ export class Engine {
 	}
 
 	/** открыть пакет: расшифровать, проверить целиком, разложить содержимое во временную папку. Хранилище не меняется */
-	async open(src: Source, join?: { name: string; phrase: string }): Promise<Opened> {
+	open(src: Source, join?: { name: string; phrase: string }): Promise<Opened> {
+		return this.locked(() => this.open_(src, join));
+	}
+	private async open_(src: Source, join?: { name: string; phrase: string }): Promise<Opened> {
 		const header = await readHeader(src);
 		let key: Uint8Array;
 		const pair = this.st.pair;
@@ -515,11 +569,12 @@ export class Engine {
 			await this.fs.removeDir(`${this.o.dir}/snap`);
 			await this.save();
 		}
-		await this.scan();
-		const repeat = this.st.applied.includes(id);
-		const old = !repeat && !!this.st.peer && manifest.seq <= this.st.lastIn;
-		const first = manifest.kind === "inventory" && !this.st.peer?.synced ? this.planFirst(manifest) : null;
-		return { id, manifest, tmp, first, repeat, old, staged };
+		await this.scan_();
+		const peerReset = !!this.st.peer && !!this.st.peer.epoch && !!manifest.epoch && manifest.epoch !== this.st.peer.epoch;
+		const repeat = !peerReset && this.st.applied.includes(id);
+		const old = !repeat && !peerReset && !!this.st.peer && manifest.seq <= this.st.lastIn;
+		const first = manifest.kind === "inventory" && (!this.st.peer?.synced || peerReset) ? this.planFirst(manifest) : null;
+		return { id, manifest, tmp, first, repeat, old, peerReset, staged };
 	}
 
 	private checkManifest(m: Manifest, joining: boolean): Manifest {
@@ -534,8 +589,8 @@ export class Engine {
 
 	/** первая сверка: что совпадает, что отличается */
 	private planFirst(m: Manifest): FirstSync {
-		const theirs = new Map(m.entries.filter((e) => e.k === "f").map((e) => [e.p, e]));
 		const rules = this.o.rules();
+		const theirs = new Map(m.entries.filter((e) => e.k === "f" && included(e.p, rules)).map((e) => [e.p, e]));
 		const fs: FirstSync = { same: 0, differ: [], onlyThere: [], onlyHere: [] };
 		for (const [p, e] of theirs) {
 			const r = this.st.index[p];
@@ -554,7 +609,10 @@ export class Engine {
 
 	// ── приём ──
 
-	async apply(o: Opened, choice?: Choice): Promise<Report> {
+	apply(o: Opened, choice?: Choice): Promise<Report> {
+		return this.locked(() => this.apply_(o, choice));
+	}
+	private async apply_(o: Opened, choice?: Choice): Promise<Report> {
 		const m = o.manifest;
 		const report: Report = {
 			from: m.from.name,
@@ -578,10 +636,28 @@ export class Engine {
 			await this.discard(o);
 			return report;
 		}
+		if (o.peerReset) {
+			// там начали заново: что у него есть — неизвестно, номера пакетов — с начала
+			for (const r of Object.values(this.st.index)) {
+				delete r.pv;
+				delete r.ph;
+				delete r.as;
+			}
+			this.st.sent = [];
+			this.st.lastIn = 0;
+			this.st.applied = [];
+			this.st.need = [];
+			if (this.st.peer) this.st.peer.synced = false;
+		}
+		// пишем только то, что ездит и здесь (настройки Obsidian — по своему переключателю), и только внутрь хранилища
+		const rules = this.o.rules();
+		const safe = (p: string | undefined) => !p || (!p.split("/").some((x) => x === ".." || x === "." || x === "") && included(p, rules));
+		m.entries = m.entries.map((e) => (safe(e.from) ? e : { ...e, from: undefined })).map((e) => (safe(e.to) ? e : { ...e, to: undefined }));
+		const skip = new Set(m.entries.filter((e) => !safe(e.p)).map((e) => e.p));
 		if (o.first) {
 			const differs = o.first.differ.length + o.first.onlyHere.length + o.first.onlyThere.length > 0;
 			if (differs && !choice) throw new Error("Нужен ответ: где свежее");
-			await this.applyFirst(m, choice ?? "here", ctx);
+			await this.applyFirst(m, choice ?? "here", ctx, skip);
 			report.first = true;
 			report.same = o.first.same;
 		} else {
@@ -593,15 +669,20 @@ export class Engine {
 					delete r.ph;
 				}
 			}
-			const order = m.entries.map((e, i) => ({ e, i }));
+			const order = m.entries.map((e, i) => ({ e, i })).filter(({ e }) => !skip.has(e.p));
 			// сначала переименования: файл встаёт на новое место, потом на нём — правка
 			order.sort((a, b) => Number(!(a.e.from && a.e.k === "f")) - Number(!(b.e.from && b.e.k === "f")));
 			for (const { e, i } of order) await this.applyEntry(e, o.staged.get(i), ctx);
 		}
-		this.st.peer = { id: m.from.id, name: m.from.name, synced: !!this.st.peer?.synced || m.kind === "changes" || !!o.first };
+		this.st.peer = { id: m.from.id, name: m.from.name, epoch: m.epoch, synced: !!this.st.peer?.synced || m.kind === "changes" || !!o.first };
 		this.st.lastIn = Math.max(this.st.lastIn, m.seq);
 		this.st.applied = [...this.st.applied, o.id].slice(-MAX_APPLIED);
-		this.st.need = [...new Set([...this.st.need, ...report.waiting])];
+		// недостающее просим, пока не приедет
+		this.st.need = [...new Set([...this.st.need, ...report.waiting])].filter((p) => {
+			if (report.waiting.includes(p)) return true;
+			const r = this.st.index[p];
+			return !r || !!r.y || !r.pv;
+		});
 		this.st.lastReceived = this.now();
 		if (history.length) await this.writeHistory(history);
 		await this.discard(o);
@@ -630,12 +711,12 @@ export class Engine {
 			}
 	}
 
-	private async applyFirst(m: Manifest, choice: Choice, ctx: Ctx) {
+	private async applyFirst(m: Manifest, choice: Choice, ctx: Ctx, skip: Set<string>) {
 		const idx = this.st.index;
 		const rules = this.o.rules();
 		const theirs = new Set<string>();
 		for (const e of m.entries) {
-			if (e.k !== "f") continue;
+			if (e.k !== "f" || skip.has(e.p)) continue;
 			theirs.add(e.p);
 			const r = idx[e.p];
 			if (r?.k === "f" && r.h === e.h) {

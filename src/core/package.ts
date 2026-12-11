@@ -57,6 +57,8 @@ export interface Manifest {
 	/** номер пары */
 	pair: string;
 	from: { id: string; name: string };
+	/** поколение описи отправителя: сменилось — там начали заново */
+	epoch?: string;
 	to: string | null;
 	/** номер пакета у отправителя */
 	seq: number;

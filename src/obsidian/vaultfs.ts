@@ -39,12 +39,19 @@ export class VaultFs implements Fs {
 
 	async listFiles(): Promise<FileInfo[]> {
 		const out: FileInfo[] = this.app.vault.getFiles().map((f) => ({ path: f.path, size: f.stat.size, mtime: f.stat.mtime }));
-		let root: { files: string[]; folders: string[] };
-		try {
-			root = await this.ad.list("/");
-		} catch {
-			root = await this.ad.list("");
+		// корень: на одних версиях адаптер понимает «/», на других «» — берём оба и склеиваем
+		const root = { files: [] as string[], folders: [] as string[] };
+		for (const r of ["/", ""]) {
+			try {
+				const l = await this.ad.list(r);
+				root.files.push(...l.files);
+				root.folders.push(...l.folders);
+			} catch {
+				/* этот вариант корня адаптер не понимает */
+			}
 		}
+		root.files = [...new Set(root.files.map(strip))];
+		root.folders = [...new Set(root.folders.map(strip))];
 		const statInto = async (p: string) => {
 			const st = await this.ad.stat(p);
 			if (st?.type === "file") out.push({ path: p, size: st.size, mtime: st.mtime });
@@ -147,7 +154,13 @@ export class VaultFs implements Fs {
 		if (f) await this.app.vault.modify(f, text);
 		else {
 			await this.ensureDir(this.parent(path));
-			await this.app.vault.create(path, text);
+			try {
+				await this.app.vault.create(path, text);
+			} catch (err) {
+				// файл уже на диске, но Obsidian его ещё не видит — пишем мимо указателя
+				if (!(await this.ad.exists(path))) throw err;
+				await this.ad.write(path, text);
+			}
 		}
 	}
 
@@ -162,7 +175,12 @@ export class VaultFs implements Fs {
 		if (f) await this.app.vault.modifyBinary(f, ab(data));
 		else {
 			await this.ensureDir(this.parent(path));
-			await this.app.vault.createBinary(path, ab(data));
+			try {
+				await this.app.vault.createBinary(path, ab(data));
+			} catch (err) {
+				if (!(await this.ad.exists(path))) throw err;
+				await this.ad.writeBinary(path, ab(data));
+			}
 		}
 	}
 

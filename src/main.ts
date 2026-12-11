@@ -95,7 +95,8 @@ export default class ArsSyncPlugin extends Plugin {
 		return (await ad.list(INBOX)).files.filter((p) => p.toLowerCase().endsWith("." + PACKAGE_EXT)).sort();
 	}
 
-	async removeInbox(path: string) {
+	/** убрать файл пакета (принятый из «Входящих» или недособранный в «Исходящих») */
+	async removeFile(path: string) {
 		const ad = this.app.vault.adapter;
 		if (await ad.exists(path)) await ad.remove(path);
 	}
