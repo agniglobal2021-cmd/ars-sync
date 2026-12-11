@@ -204,6 +204,23 @@ describe("обычный обмен", () => {
 		expect(pad.vault()).toEqual(phone.vault());
 	});
 
+	it("рядом с LiveSync: правку уже привезли на оба устройства — пакет её пропускает, спора и Истории нет", async () => {
+		const [pad, phone] = devices();
+		pad.write("А.md", "1\n");
+		await pair(pad, phone);
+		// LiveSync привёз одну и ту же правку на оба устройства
+		pad.write("А.md", "1\n2 с LiveSync\n");
+		phone.write("А.md", "1\n2 с LiveSync\n");
+		pad.write("Новая из LiveSync.md", "x\n");
+		phone.write("Новая из LiveSync.md", "x\n");
+		const r = await send(pad, phone);
+		expect(r.updated.length + r.added.length + r.merged.length + r.conflicts.length).toBe(0);
+		await settle(pad, phone);
+		expect(pad.vault()).toEqual(phone.vault());
+		expect(pad.fs.files.has(HISTORY)).toBe(false);
+		expect(phone.fs.files.has(HISTORY)).toBe(false);
+	});
+
 	it("удалено — удаляется на другом (в корзину)", async () => {
 		const [pad, phone] = devices();
 		pad.write("А.md", "a\n");
