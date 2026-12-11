@@ -1,0 +1,27 @@
+{
+  "name": "ars-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ars Sync — синхронизация хранилища Obsidian между iPad и iPhone без серверов: зашифрованные пакеты правок через AirDrop",
+  "license": "MIT",
+  "scripts": {
+    "build": "node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "node test/e2e/build-harness.mjs && node test/e2e/run.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "@scure/bip39": "2.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "happy-dom": "21.0.4",
+    "obsidian": "1.16.0",
+    "playwright": "1.63.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

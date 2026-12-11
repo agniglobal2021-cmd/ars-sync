@@ -1,0 +1,71 @@
+# Кнопка «Run workflow» во вкладке Actions. Собирает плагин, прогоняет проверки, тесты и стенд
+# и выпускает релиз с версией из manifest.json и файлами main.js, manifest.json и styles.css.
+name: Выпустить релиз
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Сверить номера версий
+        run: |
+          node -e '
+            const m = require("./manifest.json"), v = require("./versions.json"), p = require("./package.json");
+            const ok = v[m.version] === m.minAppVersion && p.version === m.version;
+            console.log(ok ? "versions ok" : `versions.json или package.json не совпадают с manifest.json (${m.version})`);
+            process.exit(ok ? 0 : 1);
+          '
+
+      - name: Установить зависимости
+        run: npm ci
+
+      - name: Проверить типы
+        run: npm run typecheck
+
+      - name: Тесты
+        run: npm test
+
+      - name: Тема Ars Memoria для стенда
+        uses: actions/checkout@v7
+        with:
+          repository: agniglobal2021-cmd/obsidian-theme
+          path: theme
+          persist-credentials: false
+
+      - name: Браузер для стенда
+        run: npx playwright install --with-deps chromium
+
+      - name: Стенд «как в Obsidian» (iPad и iPhone, светлая и тёмная тема)
+        run: npm run e2e
+        env:
+          CI: "true"
+
+      - name: Собрать
+        run: npm run build
+
+      - name: Выпустить релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p 'require("./manifest.json").version')
+          if gh release view "$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::Релиз $version уже есть. Подними версию в manifest.json, versions.json и package.json."
+            exit 1
+          fi
+          awk -v head="## $version" '$0 == head { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Версия $version." > notes.md
+          gh release create "$version" main.js manifest.json styles.css \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$version" --notes-file notes.md

@@ -1,0 +1,10 @@
+{
+	"id": "ars-sync",
+	"name": "Ars Sync",
+	"version": "0.1.0",
+	"minAppVersion": "1.12.3",
+	"description": "Синхронизация хранилища между iPad и iPhone без серверов: зашифрованный пакет правок через AirDrop, слияние по строкам (как в Mappa), правка побеждает удаление, переименование без дублей, картинки и книги без потерь, «История слияний».",
+	"author": "NOEASY",
+	"authorUrl": "https://noeasy.xyz",
+	"isDesktopOnly": false
+}

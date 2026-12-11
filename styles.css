@@ -1,0 +1,168 @@
+/* Ars Sync — окно обмена. Цвета и шрифты — от темы (Ars Memoria и любой другой). Кнопки не ниже 44 точек. */
+
+.ars-sync-modal {
+	width: min(560px, 100vw);
+}
+
+.ars-sync {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	font-family: var(--font-interface);
+	color: var(--text-normal);
+	line-height: 1.45;
+}
+
+.ars-sync .ars-sync-h {
+	margin: 0;
+	font-size: 1.15em;
+}
+
+.ars-sync .ars-sync-p {
+	margin: 0;
+}
+
+.ars-sync .ars-sync-muted {
+	color: var(--text-muted);
+	font-size: 0.9em;
+}
+
+.ars-sync .ars-sync-status {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 10px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	background-color: var(--background-secondary);
+}
+
+.ars-sync .ars-sync-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.ars-sync .ars-sync-btn {
+	min-height: 44px;
+	padding: 0 16px;
+	font-size: 1em;
+	cursor: pointer;
+}
+
+.ars-sync .ars-sync-actions .ars-sync-btn {
+	flex: 1 1 200px;
+}
+
+.ars-sync .ars-sync-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	justify-content: space-between;
+}
+
+.ars-sync .ars-sync-row .ars-sync-input {
+	flex: 1;
+}
+
+.ars-sync .ars-sync-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ars-sync .ars-sync-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.ars-sync .ars-sync-input {
+	min-height: 44px;
+	font-size: 16px;
+	width: 100%;
+	box-sizing: border-box;
+}
+
+.ars-sync .ars-sync-phrase {
+	padding: 10px 12px;
+	font-family: var(--font-monospace);
+	font-size: 1.1em;
+	word-spacing: 0.3em;
+	border: 1px dashed var(--background-modifier-border);
+	background-color: var(--background-primary-alt, var(--background-secondary));
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.ars-sync .ars-sync-note {
+	padding: 8px 12px;
+	border-left: 3px solid var(--interactive-accent);
+	background-color: var(--background-secondary);
+	font-size: 0.92em;
+}
+
+.ars-sync .ars-sync-error {
+	padding: 8px 12px;
+	border-left: 3px solid var(--text-error);
+	color: var(--text-error);
+	background-color: var(--background-secondary);
+}
+
+.ars-sync .ars-sync-busy {
+	padding: 24px 0;
+	text-align: center;
+	color: var(--text-muted);
+}
+
+.ars-sync .ars-sync-counts {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.ars-sync .ars-sync-choice {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.ars-sync .ars-sync-choice .ars-sync-btn {
+	width: 100%;
+}
+
+.ars-sync .ars-sync-group {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.ars-sync .ars-sync-list {
+	margin: 2px 0 0;
+	padding-left: 1.2em;
+	max-height: 30vh;
+	overflow: auto;
+}
+
+.ars-sync .ars-sync-file {
+	cursor: pointer;
+	word-break: break-word;
+}
+
+.ars-sync .ars-sync-inbox {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.ars-sync .ars-sync-more summary {
+	cursor: pointer;
+	min-height: 32px;
+	color: var(--text-muted);
+}
+
+.ars-sync .ars-sync-more {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}

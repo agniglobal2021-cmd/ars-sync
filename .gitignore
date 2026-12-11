@@ -1,0 +1,8 @@
+node_modules/
+main.js
+*.log
+.DS_Store
+test/e2e/out/
+test/e2e/dist/
+notes.md
+theme/
